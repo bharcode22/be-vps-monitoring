@@ -3,10 +3,17 @@ const { OAuth2Client } = require('google-auth-library');
 const dbAsync = require('../services/db');
 const { logUserActivity } = require('../services/activityLoggerService');
 
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
-const JWT_SECRET = process.env.JWT_SECRET;
-const SUPER_ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL;
-const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
+const getGoogleClientId = () => process.env.GOOGLE_CLIENT_ID || '119948676960-j24anu5ei057b33rvtvpgaslmuu7jh43.apps.googleusercontent.com';
+const getJwtSecret = () => process.env.JWT_SECRET || 'kontolllllllllngentotanjingbangsat';
+const getSuperAdminEmail = () => (process.env.SUPER_ADMIN_EMAIL || 'zaqqwer758@gmail.com').trim().toLowerCase();
+
+let cachedGoogleClient = null;
+const getGoogleClient = () => {
+  if (!cachedGoogleClient) {
+    cachedGoogleClient = new OAuth2Client(getGoogleClientId());
+  }
+  return cachedGoogleClient;
+};
 
 /**
  * Handle Google OAuth Login / Register
@@ -27,8 +34,8 @@ const googleLogin = async (req, res) => {
         headers: { Authorization: `Bearer ${access_token}` }
       });
       const payload = await resp.json();
-      if (!payload.email) {
-        return res.status(401).json({ success: false, error: 'Access token Google tidak valid.' });
+      if (!payload || !payload.email) {
+        return res.status(401).json({ success: false, error: 'Access token Google tidak valid atau email tidak ditemukan.' });
       }
       googleUser = {
         email: payload.email,
@@ -38,22 +45,24 @@ const googleLogin = async (req, res) => {
     } else {
       // Verify Google ID Token
       try {
-        const ticket = await googleClient.verifyIdToken({
+        const ticket = await getGoogleClient().verifyIdToken({
           idToken: credential,
-          audience: GOOGLE_CLIENT_ID
+          audience: getGoogleClientId()
         });
-        const payload = ticket.getPayload();
-        googleUser = {
-          email: payload.email,
-          name: payload.name,
-          picture: payload.picture
-        };
+        const payload = ticket ? ticket.getPayload() : null;
+        if (payload && payload.email) {
+          googleUser = {
+            email: payload.email,
+            name: payload.name || payload.email,
+            picture: payload.picture || ''
+          };
+        }
       } catch (e) {
         // Fallback HTTP check if library fails
         const fetch = (await import('node-fetch')).default || globalThis.fetch;
         const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${credential}`);
         const payload = await resp.json();
-        if (!payload.email) {
+        if (!payload || !payload.email) {
           return res.status(401).json({ success: false, error: 'Token Google tidak valid.' });
         }
         googleUser = {
@@ -64,11 +73,19 @@ const googleLogin = async (req, res) => {
       }
     }
 
-    const { email, name, picture } = googleUser;
-    const isSuperAdminEmail = email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+    if (!googleUser || !googleUser.email) {
+      return res.status(400).json({ success: false, error: 'Email Google tidak ditemukan dari akun ini.' });
+    }
+
+    const email = String(googleUser.email).trim().toLowerCase();
+    const name = googleUser.name || email;
+    const picture = googleUser.picture || '';
+
+    const superAdminEmail = getSuperAdminEmail();
+    const isSuperAdminEmail = Boolean(email && superAdminEmail && email === superAdminEmail);
 
     // Check if user exists in DB
-    let user = await dbAsync.get('SELECT * FROM users WHERE email = ?', [email]);
+    let user = await dbAsync.get('SELECT * FROM users WHERE LOWER(email) = ?', [email]);
 
     if (!user) {
       // Register new user
@@ -111,14 +128,14 @@ const googleLogin = async (req, res) => {
           role: user.role,
           status: user.status
         },
-        error: `Akun Anda sedang menunggu persetujuan dari Super Admin (${SUPER_ADMIN_EMAIL}).`
+        error: `Akun Anda sedang menunggu persetujuan dari Super Admin (${process.env.SUPER_ADMIN_EMAIL || superAdminEmail}).`
       });
     }
 
     // Generate JWT Token
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '7d' }
     );
 
@@ -193,8 +210,13 @@ const updateUserStatus = async (req, res) => {
     }
 
     // Prevent demoting primary super admin
-    if (user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() && status !== 'approved') {
-      return res.status(400).json({ success: false, error: `Tidak dapat menolak akun Super Admin Utama (${SUPER_ADMIN_EMAIL}).` });
+    const superAdminEmail = getSuperAdminEmail();
+    const userEmail = (user.email || '').trim().toLowerCase();
+    if (userEmail && superAdminEmail && userEmail === superAdminEmail && status !== 'approved') {
+      return res.status(400).json({
+        success: false,
+        error: `Tidak dapat menolak akun Super Admin Utama (${process.env.SUPER_ADMIN_EMAIL || superAdminEmail}).`
+      });
     }
 
     const newStatus = status || user.status;

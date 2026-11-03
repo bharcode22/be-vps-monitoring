@@ -86,7 +86,7 @@ function getActiveUsersList() {
       continue;
     }
 
-    const emailKey = session.userEmail.toLowerCase();
+    const emailKey = (session.userEmail || '').toLowerCase();
     if (!usersByEmail.has(emailKey)) {
       usersByEmail.set(emailKey, {
         userId: session.userId,

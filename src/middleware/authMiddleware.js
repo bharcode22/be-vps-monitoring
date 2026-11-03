@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const dbAsync = require('../services/db');
 
-const JWT_SECRET = process.env.JWT_SECRET;
+const getJwtSecret = () => process.env.JWT_SECRET || 'kontolllllllllngentotanjingbangsat';
 
 /**
  * Middleware to require valid JWT authentication and approved status
@@ -18,7 +18,7 @@ async function requireAuth(req, res, next) {
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
 
     // Verify user in SQLite DB
     const user = await dbAsync.get('SELECT * FROM users WHERE id = ?', [decoded.id]);
@@ -70,7 +70,7 @@ async function optionalAuth(req, res, next) {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, getJwtSecret());
       const user = await dbAsync.get('SELECT * FROM users WHERE id = ?', [decoded.id]);
       if (user && user.status === 'approved') {
         req.user = user;

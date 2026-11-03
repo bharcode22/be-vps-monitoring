@@ -106,13 +106,13 @@ function stopStream(socketId) {
   if (activeStreams.has(socketId)) {
     const handle = activeStreams.get(socketId);
     if (handle.stream) {
-      try { handle.stream.destroy(); } catch (e) {}
+      try { handle.stream.destroy(); } catch (e) { }
     }
     if (handle.conn) {
-      try { handle.conn.end(); } catch (e) {}
+      try { handle.conn.end(); } catch (e) { }
     }
     if (handle.process) {
-      try { handle.process.kill(); } catch (e) {}
+      try { handle.process.kill(); } catch (e) { }
     }
     activeStreams.delete(socketId);
   }
