@@ -154,7 +154,7 @@ mkdir -p "${appDeployDir}"
 cd "${appDeployDir}"
 
 echo "=== STEP 2: Mengunduh bundle artefak dari MinIO (deploybox/${minioAppPath}/${environment}/${version}) ==="
-rm -rf dev-* 2>/dev/null || true
+rm -rf dev-* feature-* 2>/dev/null || true
 rm -rf "${version}" 2>/dev/null || true
 mkdir -p "${version}"
 cd "${version}"

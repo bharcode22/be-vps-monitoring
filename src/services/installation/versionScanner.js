@@ -88,7 +88,9 @@ find /home/pod/dev /home/pod/release /home/pod/workspace/Deployment -maxdepth 3 
           if (debMap[alias]) {
             currentVersion = debMap[alias];
             status = 'active';
-            environment = currentVersion.includes('prod') || currentVersion.includes('rel') ? 'release' : 'dev';
+            environment = currentVersion.includes('prod') || currentVersion.includes('rel')
+              ? 'release'
+              : (currentVersion.includes('feature') ? 'feature' : 'dev');
             break;
           }
         }

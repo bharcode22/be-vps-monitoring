@@ -49,7 +49,7 @@ function generateBatchDownloadScript(serverName, appConfigs, environment) {
 
     downloadScript += `echo "  [$MC_CMD cp] Preparing directory ${appDeployDir}..."\n`;
     downloadScript += `mkdir -p "${appDeployDir}"\ncd "${appDeployDir}"\n`;
-    downloadScript += `rm -rf dev-* 2>/dev/null || true\nrm -rf "${cfg.version}" 2>/dev/null || true\n`;
+    downloadScript += `rm -rf dev-* feature-* 2>/dev/null || true\nrm -rf "${cfg.version}" 2>/dev/null || true\n`;
     downloadScript += `echo "  [$MC_CMD cp] Downloading ${cfg.app_name} (${cfg.version}) in background..."\n`;
     downloadScript += `TARGET_DIRS="$TARGET_DIRS \\"${appDeployDir}/${cfg.version}\\""\n`;
 
