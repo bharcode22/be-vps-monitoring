@@ -5,8 +5,27 @@ const { resolveMinioAppPath } = require('./minioService');
 const {
   generateBatchDownloadScript,
   generateDebDeploymentSnippet,
-  generateDockerDeploymentSnippet
+  generateDockerDeploymentSnippet,
+  getDownloadFailVar
 } = require('./scriptGenerators');
+
+/**
+ * Read per-app results from the STATUS_APP_<SUCCESS|FAIL>:<app>:<server> markers
+ * printed by the deployment scripts. Parsed from the complete log (not from
+ * individual stream chunks, which can split a marker or hold several).
+ * Returns Map<app_name, 'success' | 'fail'>; the last marker for an app wins.
+ */
+function parseAppStatusMarkers(fullLog, serverName) {
+  const statuses = new Map();
+  const re = /^STATUS_APP_(SUCCESS|FAIL):([^:]+):(.*)$/;
+  for (const rawLine of String(fullLog || '').split(/\r?\n/)) {
+    const m = rawLine.trim().match(re);
+    if (m && m[3].trim() === String(serverName).trim()) {
+      statuses.set(m[2].trim(), m[1] === 'SUCCESS' ? 'success' : 'fail');
+    }
+  }
+  return statuses;
+}
 
 /**
  * Record a deployment entry in deployment_history table
@@ -386,7 +405,7 @@ async function deployBatchPodAppServerStream({ server_ids, env, app_configs, onL
 
       // Phase 2: Sequential container/deb deployment per app
       let deployScriptPerApp = `echo "=== PHASE 2: Unzipping, Config & Deployment Execution ==="\n`;
-      app_configs.forEach(cfg => {
+      app_configs.forEach((cfg, idx) => {
         let envFileSnippet = '';
         if (cfg.env_filename) {
           const content = readEnvFileContent(cfg.env_filename);
@@ -412,13 +431,28 @@ echo "----------------------------------------------------------------------"
 echo ">>> [APLIKASI ${isFrontend ? 'FRONTEND SCREEN' : 'BACKEND'}] DEPLOYING ${cfg.app_name} (${cfg.version}) on ${server.name}..."
 echo "----------------------------------------------------------------------"
 
-# Navigate into app directory and version folder
-cd "${appDeployDir}"
-if [ -d "${cfg.version}/${cfg.version}" ]; then
-  cd "${appDeployDir}/${cfg.version}/${cfg.version}"
-elif [ -d "${cfg.version}" ]; then
-  cd "${appDeployDir}/${cfg.version}"
+# Resolve the version folder. Never fall back to the shared app directory
+# (e.g. $HOME/dev holds every backend app): deploying from there could pick up
+# another app's zip / compose file and stop the wrong service.
+APP_SKIP_REASON=""
+VERSION_DIR=""
+if [ "\${${getDownloadFailVar(idx)}:-0}" = "1" ]; then
+  APP_SKIP_REASON="download artefak dari MinIO gagal"
+elif [ -d "${appDeployDir}/${cfg.version}/${cfg.version}" ]; then
+  VERSION_DIR="${appDeployDir}/${cfg.version}/${cfg.version}"
+elif [ -d "${appDeployDir}/${cfg.version}" ]; then
+  VERSION_DIR="${appDeployDir}/${cfg.version}"
 fi
+if [ -z "$APP_SKIP_REASON" ] && { [ -z "$VERSION_DIR" ] || [ -z "$(ls -A "$VERSION_DIR" 2>/dev/null)" ]; }; then
+  APP_SKIP_REASON="folder versi ${appDeployDir}/${cfg.version} tidak ada atau kosong"
+fi
+
+if [ -n "$APP_SKIP_REASON" ]; then
+  echo "❌ [SKIP] ${cfg.app_name} (${cfg.version}): $APP_SKIP_REASON. Deploy dilewati, aplikasi yang sedang berjalan tidak diubah."
+  echo "[JENKINS_STAGE:2:FAIL:${server.name}:${cfg.app_name}]"
+  echo "STATUS_APP_FAIL:${cfg.app_name}:${server.name}"
+else
+cd "$VERSION_DIR"
 
 INSTALL_LOG="${appDeployDir}/${cfg.app_name}-deploy.log"
 echo "=== LOG INSTALASI ${cfg.app_name} (${cfg.version}) - $(date) ===" > "$INSTALL_LOG"
@@ -431,44 +465,50 @@ echo "[JENKINS_STAGE:2:START:${server.name}:${cfg.app_name}]"
         } else {
           deployScriptPerApp += generateDockerDeploymentSnippet(server.name, cfg, envFileSnippet, prismaSnippet, "${INSTALL_LOG}");
         }
+        deployScriptPerApp += `\nfi\n`;
       });
 
       const fullBatchScript = (downloadScript + deployScriptPerApp + `\necho "=== BATCH DEPLOYMENT SELESAI UNTUK SERVER ${server.name} ===\n"`).trim();
 
-      let serverSuccessCount = 0;
-      let serverFailCount = 0;
       let fullStreamLog = '';
 
       const res = await executeSSHCommandStream(server, fullBatchScript, (chunk) => {
         onLog(chunk);
         fullStreamLog += chunk;
-        if (chunk.includes('STATUS_APP_SUCCESS:')) {
-          serverSuccessCount++;
-        }
-        if (chunk.includes('STATUS_APP_FAIL:')) {
-          serverFailCount++;
-        }
       });
 
-      const isServerOverallSuccess = res.success && serverFailCount === 0;
-      if (serverSuccessCount === 0 && serverFailCount === 0) {
-        if (res.success) {
-          totalSuccess += app_configs.length;
-        } else {
-          totalFail += app_configs.length;
-        }
+      // Per-app result comes only from that app's own marker. An app without a
+      // marker did not finish (SSH error, timeout, script aborted) => failed.
+      const appStatuses = parseAppStatusMarkers(fullStreamLog, server.name);
+      const appResults = app_configs.map(cfg => ({
+        cfg,
+        success: appStatuses.get(cfg.app_name) === 'success',
+        missingMarker: !appStatuses.has(cfg.app_name)
+      }));
+      const serverSuccessCount = appResults.filter(r => r.success).length;
+      const serverFailCount = appResults.length - serverSuccessCount;
+      totalSuccess += serverSuccessCount;
+      totalFail += serverFailCount;
+
+      if (serverFailCount > 0) {
+        const failedNames = appResults.filter(r => !r.success).map(r => r.cfg.app_name).join(', ');
+        onLog(`\n[HASIL] ${server.name}: ${serverSuccessCount} sukses, ${serverFailCount} gagal (${failedNames})${res.success ? '' : ` | SSH: ${res.stderr || 'exit code ' + res.code}`}\n`);
       } else {
-        totalSuccess += serverSuccessCount;
-        totalFail += serverFailCount;
+        onLog(`\n[HASIL] ${server.name}: semua ${serverSuccessCount} aplikasi sukses\n`);
       }
 
       const serverDuration = (Date.now() - serverStartTime) / 1000;
 
       // Record deployment history and update app versions for each configured app on this server
-      for (const cfg of app_configs) {
+      for (const { cfg, success: isThisAppSuccess, missingMarker } of appResults) {
         const isDebApp = cfg.app_name === 'big-screen' || cfg.app_name === 'small-screen';
         const appType = isDebApp ? 'frontend' : (cfg.app_type || 'backend');
-        const isThisAppSuccess = fullStreamLog.includes(`STATUS_APP_SUCCESS:${server.name}:${cfg.app_name}`) || (res.success && serverFailCount === 0);
+        let appErrorMessage = null;
+        if (!isThisAppSuccess) {
+          appErrorMessage = missingMarker
+            ? `Deployment ${cfg.app_name} tidak selesai di ${server.name}${res.success ? '' : `: ${res.stderr || 'koneksi SSH gagal'}`}`
+            : `Deployment ${cfg.app_name} gagal di ${server.name} (lihat log)`;
+        }
 
         const historyId = await recordDeploymentHistory({
           batch_id: batchId,
@@ -483,7 +523,7 @@ echo "[JENKINS_STAGE:2:START:${server.name}:${cfg.app_name}]"
           status: isThisAppSuccess ? 'success' : 'failed',
           duration_seconds: serverDuration / app_configs.length,
           logs: fullStreamLog,
-          error_message: isThisAppSuccess ? null : `Batch deployment failed on ${server.name}`,
+          error_message: appErrorMessage,
           deployed_by
         });
 
@@ -500,8 +540,8 @@ echo "[JENKINS_STAGE:2:START:${server.name}:${cfg.app_name}]"
         }
       }
 
-      // If bundle_id provided and server succeeded, update pod_bundle_states
-      if (server.code && bundle_id && serverFailCount === 0) {
+      // Mark the bundle as synced only when the SSH run finished and every app reported success
+      if (server.code && bundle_id && res.success && serverFailCount === 0 && serverSuccessCount === app_configs.length) {
         try {
           const { assignPodBundleState } = require('./bundleService');
           await assignPodBundleState({
@@ -533,6 +573,7 @@ echo "[JENKINS_STAGE:2:START:${server.name}:${cfg.app_name}]"
 }
 
 module.exports = {
+  parseAppStatusMarkers,
   deployPodApp,
   deployBatchPodAppServerStream,
   recordDeploymentHistory,
