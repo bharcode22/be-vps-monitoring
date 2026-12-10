@@ -4,7 +4,7 @@ const dbAsync = require('../services/db');
 const { logUserActivity } = require('../services/activityLoggerService');
 
 const getGoogleClientId = () => process.env.GOOGLE_CLIENT_ID || '119948676960-j24anu5ei057b33rvtvpgaslmuu7jh43.apps.googleusercontent.com';
-const getJwtSecret = () => process.env.JWT_SECRET || 'kontolllllllllngentotanjingbangsat';
+const { getJwtSecret } = require('../middleware/authMiddleware');
 const getSuperAdminEmail = () => (process.env.SUPER_ADMIN_EMAIL || 'zaqqwer758@gmail.com').trim().toLowerCase();
 
 let cachedGoogleClient = null;

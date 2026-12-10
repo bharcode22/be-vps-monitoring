@@ -2,6 +2,7 @@ const { Client } = require('ssh2');
 const { spawn } = require('child_process');
 const dbAsync = require('./db');
 const { decrypt } = require('../utils/crypto');
+const { authenticateSocketPayload } = require('../middleware/authMiddleware');
 
 // Track active streams per socket: Map<socketId, { conn, stream, process }>
 const activeStreams = new Map();
@@ -9,7 +10,11 @@ const activeStreams = new Map();
 function registerDockerStreamHandlers(socket, io) {
   socket.on('docker:start-stream', async (data) => {
     try {
-      const { serverId, containerName } = data || {};
+      const { serverId, containerName, token } = data || {};
+
+      // 1. Verify JWT token & approved user
+      const user = await authenticateSocketPayload(socket, token, 'docker:stream-error');
+      if (!user) return;
 
       if (!serverId || !containerName) {
         return socket.emit('docker:stream-error', { error: 'Parameter serverId dan containerName harus diisi.' });

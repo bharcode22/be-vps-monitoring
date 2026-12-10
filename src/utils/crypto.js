@@ -7,7 +7,10 @@ const PREFIX = 'enc:v1:';
  * Derive a 32-byte secret key consistently from environment variables
  */
 function getDerivedKey() {
-  const secret = process.env.ENCRYPTION_KEY || process.env.JWT_SECRET || 'server_monitoring_secure_key_2026';
+  const secret = process.env.ENCRYPTION_KEY;
+  if (!secret) {
+    throw new Error('ENCRYPTION_KEY belum diset di environment.');
+  }
   return crypto.createHash('sha256').update(secret).digest();
 }
 

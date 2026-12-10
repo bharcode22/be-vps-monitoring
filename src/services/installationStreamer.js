@@ -1,12 +1,17 @@
 const { deployBatchPodAppServerStream } = require('./installationService');
+const { authenticateSocketPayload } = require('../middleware/authMiddleware');
 
 /**
  * Register Socket.io event handler for real-time streamed batch installation
  */
 function registerInstallationStreamHandlers(socket, io) {
   socket.on('start_batch_installation', async (payload) => {
-    console.log(`[Socket.io Streamer] Batch installation request received from client ${socket.id}:`, payload);
-    const { server_ids, env, app_configs } = payload || {};
+    console.log(`[Socket.io Streamer] Batch installation request received from client ${socket.id}:`, { ...payload, token: payload?.token ? '[redacted]' : undefined });
+    const { server_ids, env, app_configs, token } = payload || {};
+
+    // Batch deployment runs commands on PODs: require an approved, logged-in user
+    const user = await authenticateSocketPayload(socket, token, 'installation_batch_error');
+    if (!user) return;
 
     if (!server_ids || !Array.isArray(server_ids) || server_ids.length === 0) {
       socket.emit('installation_batch_error', { error: 'Server ID target wajib dipilih' });
@@ -29,7 +34,7 @@ function registerInstallationStreamHandlers(socket, io) {
         server_ids: server_ids.map(Number),
         env: env || 'dev',
         app_configs,
-        deployed_by: payload.deployed_by || 'Admin',
+        deployed_by: user.name || user.email || payload.deployed_by || 'Admin',
         bundle_id: payload.bundle_id || null,
         onLog: (logChunk) => {
           socket.emit('installation_batch_log', { text: logChunk });

@@ -30,7 +30,7 @@ const directS3Controller = require('../controllers/directS3Controller');
 const influxController = require('../controllers/influxController');
 const podInfluxController = require('../controllers/podInfluxController');
 const podSessionController = require('../controllers/podSessionController');
-const { requireAuth, requireSuperAdmin, optionalAuth } = require('../middleware/authMiddleware');
+const { requireAuth, requireAuthOrQueryToken, requireSuperAdmin, optionalAuth } = require('../middleware/authMiddleware');
 
 // 1. Health check, Speedtest & Settings
 router.get('/health', vpsController.getHealth);
@@ -49,19 +49,19 @@ router.get('/heartbeat/live', optionalAuth, heartbeatController.getHeartbeatData
 router.post('/heartbeat/sync', requireAuth, heartbeatController.syncHeartbeatToServers);
 
 // 4. POD v3 Installation, Bundles & Deployment History routes (MUST BE DECLARED BEFORE /vps/:id/...)
-router.get('/vps/installation/env-files', optionalAuth, installationController.getEnvFiles);
+router.get('/vps/installation/env-files', requireAuth, installationController.getEnvFiles);
 router.get('/vps/installation/versions', optionalAuth, installationController.getVersions);
 router.get('/vps/installation/minio-artifacts/details', optionalAuth, installationController.getArtifactDetails);
 router.delete('/vps/installation/minio-artifacts/version', requireAuth, installationController.deleteArtifactVersion);
 router.post('/vps/installation/minio-artifacts/batch-delete', requireAuth, installationController.deleteBatchArtifactVersions);
 router.post('/vps/installation/minio-artifacts/cleanup-older', requireAuth, installationController.cleanupOldArtifactVersions);
-router.post('/vps/installation/deploy', optionalAuth, installationController.deployApp);
+router.post('/vps/installation/deploy', requireAuth, installationController.deployApp);
 router.get('/vps/installation/history', optionalAuth, installationController.getDeploymentHistory);
 router.get('/vps/installation/history/:id', optionalAuth, installationController.getDeploymentDetail);
 router.delete('/vps/installation/history/:id', requireAuth, installationController.deleteDeploymentHistory);
 router.post('/vps/installation/history/cleanup', requireAuth, installationController.cleanupDeploymentHistory);
 router.get('/vps/installation/pod-versions', optionalAuth, installationController.getPodAppVersions);
-router.post('/vps/installation/pod-versions/scan', optionalAuth, installationController.scanPodAppVersions);
+router.post('/vps/installation/pod-versions/scan', requireAuth, installationController.scanPodAppVersions);
 
 // POD v3 Bundle Version Routes
 router.get('/vps/installation/bundles', optionalAuth, bundleController.getBundles);
@@ -94,37 +94,37 @@ router.post('/vps/content/pods/check-file-integrity', requireAuth, contentContro
 router.post('/vps/content/matrix/check-pods', requireAuth, contentController.checkCodeOnPods);
 router.post('/vps/content/pods/delete-code', requireAuth, contentController.deleteCodeOnPod);
 router.post('/vps/content/batch-delete', requireAuth, contentController.batchDeleteCode);
-router.get('/vps/content/pods/file-stream', optionalAuth, contentController.streamPodFile);
-router.get('/vps/content/s3/proxy-file', optionalAuth, contentController.proxyS3File);
+router.get('/vps/content/pods/file-stream', requireAuthOrQueryToken, contentController.streamPodFile);
+router.get('/vps/content/s3/proxy-file', requireAuthOrQueryToken, contentController.proxyS3File);
 router.get('/vps/content/multimedia-list', optionalAuth, contentController.getMultimediaList);
 router.get('/vps/content/multimedia/:soundScapeId', optionalAuth, contentController.getMultimediaBySoundScape);
 
 // Master Multimedia API Token for Direct Browser Upload
-router.get('/vps/multimedia/master-token', optionalAuth, multimediaUploadController.getMasterApiToken);
+router.get('/vps/multimedia/master-token', requireAuth, multimediaUploadController.getMasterApiToken);
 
 // POD Sessions Management & JSON Template Routes
 router.get('/vps/pod-sessions/pods', optionalAuth, podSessionController.getMasterPods);
 router.get('/vps/pod-sessions/experiences/:podId', optionalAuth, podSessionController.getPodExperiences);
 router.get('/vps/pod-sessions/templates', optionalAuth, podSessionController.getTemplates);
-router.post('/vps/pod-sessions/templates', optionalAuth, podSessionController.saveTemplate);
-router.delete('/vps/pod-sessions/templates/:filename', optionalAuth, podSessionController.deleteTemplate);
+router.post('/vps/pod-sessions/templates', requireAuth, podSessionController.saveTemplate);
+router.delete('/vps/pod-sessions/templates/:filename', requireAuth, podSessionController.deleteTemplate);
 
 // Direct S3 Presigned Upload & Media Forensik (SHA-256) Routes
-router.post('/vps/direct-s3/presigned-urls', optionalAuth, directS3Controller.getPresignedUrls);
-router.post('/vps/direct-s3/save-metadata', optionalAuth, directS3Controller.saveMetadataAndForensics);
+router.post('/vps/direct-s3/presigned-urls', requireAuth, directS3Controller.getPresignedUrls);
+router.post('/vps/direct-s3/save-metadata', requireAuth, directS3Controller.saveMetadataAndForensics);
 
 // Multimedia RabbitMQ Sync to PODs routes
 router.get('/vps/multimedia-sync/list', optionalAuth, multimediaSyncController.getMultimediaList);
-router.get('/vps/multimedia-sync/inspect-fleet', optionalAuth, multimediaSyncController.inspectFleetStatus);
-router.post('/vps/multimedia-sync/inspect-fleet', optionalAuth, multimediaSyncController.inspectFleetStatus);
-router.get('/vps/multimedia-sync/inspect-pod/:serverId', optionalAuth, multimediaSyncController.inspectSinglePodStatus);
-router.post('/vps/multimedia-sync/control-container', optionalAuth, multimediaSyncController.controlContainer);
-router.post('/vps/multimedia-sync/batch-control-containers', optionalAuth, multimediaSyncController.batchControlContainers);
-router.post('/vps/multimedia-sync/wake-container', optionalAuth, multimediaSyncController.wakeContainer);
-router.post('/vps/multimedia-sync/batch-wake-containers', optionalAuth, multimediaSyncController.batchWakeContainers);
-router.post('/vps/multimedia-sync/trigger-resave', optionalAuth, multimediaSyncController.triggerResave);
-router.delete('/vps/multimedia-sync/delete/:soundScapeCode', optionalAuth, multimediaSyncController.deleteMultimedia);
-router.get('/vps/multimedia-sync/pod-logs/:serverId', optionalAuth, multimediaSyncController.getContainerLogs);
+router.get('/vps/multimedia-sync/inspect-fleet', requireAuth, multimediaSyncController.inspectFleetStatus);
+router.post('/vps/multimedia-sync/inspect-fleet', requireAuth, multimediaSyncController.inspectFleetStatus);
+router.get('/vps/multimedia-sync/inspect-pod/:serverId', requireAuth, multimediaSyncController.inspectSinglePodStatus);
+router.post('/vps/multimedia-sync/control-container', requireAuth, multimediaSyncController.controlContainer);
+router.post('/vps/multimedia-sync/batch-control-containers', requireAuth, multimediaSyncController.batchControlContainers);
+router.post('/vps/multimedia-sync/wake-container', requireAuth, multimediaSyncController.wakeContainer);
+router.post('/vps/multimedia-sync/batch-wake-containers', requireAuth, multimediaSyncController.batchWakeContainers);
+router.post('/vps/multimedia-sync/trigger-resave', requireAuth, multimediaSyncController.triggerResave);
+router.delete('/vps/multimedia-sync/delete/:soundScapeCode', requireAuth, multimediaSyncController.deleteMultimedia);
+router.get('/vps/multimedia-sync/pod-logs/:serverId', requireAuth, multimediaSyncController.getContainerLogs);
 
 // Docker Build Junk & Fleet Storage Cleanup routes
 router.get('/vps/storage/docker/inspect/:serverId', requireAuth, contentController.inspectSinglePodDocker);
@@ -237,10 +237,10 @@ router.delete('/vps/:id', requireAuth, vpsController.deleteServer);
 
 // Docker management
 router.get('/vps/:id/docker', optionalAuth, dockerController.getContainers);
-router.post('/vps/:id/docker/restart', dockerController.restartContainer);
-router.post('/vps/:id/docker/stop', dockerController.stopContainer);
-router.post('/vps/:id/docker/remove', dockerController.removeContainer);
-router.get('/vps/:id/docker/:containerName/logs', optionalAuth, dockerController.getContainerLogs);
+router.post('/vps/:id/docker/restart', requireAuth, dockerController.restartContainer);
+router.post('/vps/:id/docker/stop', requireAuth, dockerController.stopContainer);
+router.post('/vps/:id/docker/remove', requireAuth, dockerController.removeContainer);
+router.get('/vps/:id/docker/:containerName/logs', requireAuth, dockerController.getContainerLogs);
 
 // Screen Apps (Native Linux GUI) management
 router.get('/vps/:id/screen-apps', requireAuth, screenAppController.getScreenApps);
@@ -264,7 +264,7 @@ router.put('/vps/:id/pod-config', requireAuth, podConfigController.updatePodConf
 // Regenesis Logs (/home/pod/Documents/RegenesisLogs)
 router.get('/vps/:id/regenesis-logs', requireAuth, regenesisLogController.getLogs);
 router.get('/vps/:id/regenesis-logs/content', requireAuth, regenesisLogController.getLogContent);
-router.get('/vps/:id/regenesis-logs/download', optionalAuth, regenesisLogController.downloadLogFile);
+router.get('/vps/:id/regenesis-logs/download', requireAuthOrQueryToken, regenesisLogController.downloadLogFile);
 router.delete('/vps/:id/regenesis-logs', requireAuth, regenesisLogController.deleteLog);
 
 // POD Logs Sync (High-Volume POD V3 -> Master RDS)
@@ -302,75 +302,75 @@ router.get('/pod-activity/pods/:id/events', optionalAuth, podActivityController.
 router.get('/pod-activity/pods/:id/heartbeats', optionalAuth, podActivityController.getPodHeartbeatsHandler);
 router.get('/pod-activity/pods/:id/hb-analysis', optionalAuth, podActivityController.analyzePodHeartbeatHandler);
 router.get('/pod-activity/pods/:id/latency', optionalAuth, podActivityController.getPodLatencyHandler);
-router.post('/pod-activity/pods/:id/ping-now', optionalAuth, podActivityController.pingPodNowHandler);
+router.post('/pod-activity/pods/:id/ping-now', requireAuth, podActivityController.pingPodNowHandler);
 router.get('/pod-activity/fleet/latency', optionalAuth, podActivityController.getAllPodV3LatencyHandler);
 router.get('/pod-activity/fleet/latency/auto-ping', optionalAuth, podActivityController.getAutoPingStatusHandler);
-router.post('/pod-activity/fleet/latency/auto-ping', optionalAuth, podActivityController.setAutoPingStatusHandler);
-router.get('/pod-activity/pods/:id/heartbeats/download', optionalAuth, podActivityController.downloadPodHeartbeatsHandler);
+router.post('/pod-activity/fleet/latency/auto-ping', requireAuth, podActivityController.setAutoPingStatusHandler);
+router.get('/pod-activity/pods/:id/heartbeats/download', requireAuthOrQueryToken, podActivityController.downloadPodHeartbeatsHandler);
 router.get('/pod-activity/pods/:id/log-dates', optionalAuth, podActivityController.getPodLogDatesHandler);
 router.get('/pod-activity/pods/:id/state', optionalAuth, podActivityController.getPodStateHandler);
-router.get('/pod-activity/pods/:id/storage-files', optionalAuth, podActivityController.getPodStorageFilesHandler);
-router.get('/pod-activity/pods/:id/file-content', optionalAuth, podActivityController.getPodFileContentHandler);
-router.get('/pod-activity/pods/:id/file-metrics', optionalAuth, podActivityController.getPodFileMetricsHandler);
+router.get('/pod-activity/pods/:id/storage-files', requireAuth, podActivityController.getPodStorageFilesHandler);
+router.get('/pod-activity/pods/:id/file-content', requireAuth, podActivityController.getPodFileContentHandler);
+router.get('/pod-activity/pods/:id/file-metrics', requireAuth, podActivityController.getPodFileMetricsHandler);
 router.get('/pod-activity/pods/:id/live-backfill', optionalAuth, podActivityController.getPodLiveBackfillHandler);
 router.get('/pod-activity/daemon-status', optionalAuth, podActivityController.getDaemonStatusHandler);
 router.get('/pod-activity/incidents/recent', optionalAuth, podActivityController.getRecentIncidentsHandler);
-router.post('/pod-activity/heartbeat-thresholds', optionalAuth, podActivityController.saveHeartbeatThresholds);
-router.post('/pod-activity/heartbeat-thresholds/reset', optionalAuth, podActivityController.resetHeartbeatThresholds);
+router.post('/pod-activity/heartbeat-thresholds', requireAuth, podActivityController.saveHeartbeatThresholds);
+router.post('/pod-activity/heartbeat-thresholds/reset', requireAuth, podActivityController.resetHeartbeatThresholds);
 
 // Telegram Heartbeat Alert Settings & Testing
-router.get('/pod-activity/telegram/config', optionalAuth, podActivityController.getTelegramConfigHandler);
-router.post('/pod-activity/telegram/config', optionalAuth, podActivityController.saveTelegramConfigHandler);
-router.post('/pod-activity/telegram/test', optionalAuth, podActivityController.testTelegramAlertHandler);
+router.get('/pod-activity/telegram/config', requireAuth, podActivityController.getTelegramConfigHandler);
+router.post('/pod-activity/telegram/config', requireAuth, podActivityController.saveTelegramConfigHandler);
+router.post('/pod-activity/telegram/test', requireAuth, podActivityController.testTelegramAlertHandler);
 
 // Dynamic Heartbeat Data Stream Frequency Control
 router.get('/pod-activity/stream-frequency', optionalAuth, podActivityController.getStreamFrequencyHandler);
-router.post('/pod-activity/stream-frequency', optionalAuth, podActivityController.setStreamFrequencyHandler);
+router.post('/pod-activity/stream-frequency', requireAuth, podActivityController.setStreamFrequencyHandler);
 
 // POD Diagnostic PDF Report Routes (On-Demand & Telegram Integration)
 const podReportController = require('../controllers/podReportController');
-router.post('/reports/generate/:serverId', optionalAuth, podReportController.generateReportHandler);
-router.get('/reports/download/:filename', podReportController.downloadReportHandler);
+router.post('/reports/generate/:serverId', requireAuth, podReportController.generateReportHandler);
+router.get('/reports/download/:filename', requireAuthOrQueryToken, podReportController.downloadReportHandler);
 router.get('/reports/list', optionalAuth, podReportController.listReportsHandler);
-router.delete('/reports/:filename', optionalAuth, podReportController.deleteReportHandler);
+router.delete('/reports/:filename', requireAuth, podReportController.deleteReportHandler);
 
 // InfluxDB Read-Only Explorer & Manager Routes (VPS Contabo Central)
 router.get('/influx/health', optionalAuth, influxController.getHealth);
-router.get('/influx/config', optionalAuth, influxController.getConfig);
-router.post('/influx/config', optionalAuth, influxController.saveConfig);
+router.get('/influx/config', requireAuth, influxController.getConfig);
+router.post('/influx/config', requireAuth, influxController.saveConfig);
 router.get('/influx/buckets', optionalAuth, influxController.getBuckets);
 router.get('/influx/schema', optionalAuth, influxController.getSchema);
-router.post('/influx/query', optionalAuth, influxController.queryData);
-router.post('/influx/export', optionalAuth, influxController.exportData);
-router.get('/influx/export', optionalAuth, influxController.exportData);
+router.post('/influx/query', requireAuth, influxController.queryData);
+router.post('/influx/export', requireAuth, influxController.exportData);
+router.get('/influx/export', requireAuthOrQueryToken, influxController.exportData);
 
 // Dedicated POD V3 Edge InfluxDB Read-Only Routes
 router.get('/pod-influx/pods', optionalAuth, podInfluxController.getPods);
 router.get('/pod-influx/pods/:id/health', optionalAuth, podInfluxController.getPodHealth);
-router.post('/pod-influx/pods/:id/token/refresh', optionalAuth, podInfluxController.refreshToken);
+router.post('/pod-influx/pods/:id/token/refresh', requireAuth, podInfluxController.refreshToken);
 router.get('/pod-influx/pods/:id/buckets', optionalAuth, podInfluxController.getBuckets);
 router.get('/pod-influx/pods/:id/schema', optionalAuth, podInfluxController.getSchema);
-router.post('/pod-influx/pods/:id/query', optionalAuth, podInfluxController.queryData);
-router.post('/pod-influx/pods/:id/export', optionalAuth, podInfluxController.exportData);
-router.get('/pod-influx/pods/:id/export', optionalAuth, podInfluxController.exportData);
-router.post('/pod-influx/pods/:id/chart-report', optionalAuth, podInfluxController.generateChartPdfReport);
-router.get('/pod-influx/pods/:id/chart-report', optionalAuth, podInfluxController.generateChartPdfReport);
-router.post('/pod-influx/pods/:id/cli-export', optionalAuth, podInfluxController.runCliExportOnPod);
-router.get('/pod-influx/pods/:id/exports', optionalAuth, podInfluxController.listExportFiles);
-router.delete('/pod-influx/pods/:id/exports/:filename', optionalAuth, podInfluxController.deleteExportFile);
-router.get('/pod-influx/pods/:id/exports/:filename/download', optionalAuth, podInfluxController.downloadExportFile);
+router.post('/pod-influx/pods/:id/query', requireAuth, podInfluxController.queryData);
+router.post('/pod-influx/pods/:id/export', requireAuth, podInfluxController.exportData);
+router.get('/pod-influx/pods/:id/export', requireAuthOrQueryToken, podInfluxController.exportData);
+router.post('/pod-influx/pods/:id/chart-report', requireAuth, podInfluxController.generateChartPdfReport);
+router.get('/pod-influx/pods/:id/chart-report', requireAuthOrQueryToken, podInfluxController.generateChartPdfReport);
+router.post('/pod-influx/pods/:id/cli-export', requireAuth, podInfluxController.runCliExportOnPod);
+router.get('/pod-influx/pods/:id/exports', requireAuth, podInfluxController.listExportFiles);
+router.delete('/pod-influx/pods/:id/exports/:filename', requireAuth, podInfluxController.deleteExportFile);
+router.get('/pod-influx/pods/:id/exports/:filename/download', requireAuthOrQueryToken, podInfluxController.downloadExportFile);
 
 // Influx Saved Query Templates Routes (Shared catalog for Pusat & Edge)
 router.get('/influx/templates', optionalAuth, podInfluxController.getTemplates);
-router.post('/influx/templates', optionalAuth, podInfluxController.createTemplate);
-router.put('/influx/templates/:id', optionalAuth, podInfluxController.updateTemplate);
-router.delete('/influx/templates/:id', optionalAuth, podInfluxController.deleteTemplate);
+router.post('/influx/templates', requireAuth, podInfluxController.createTemplate);
+router.put('/influx/templates/:id', requireAuth, podInfluxController.updateTemplate);
+router.delete('/influx/templates/:id', requireAuth, podInfluxController.deleteTemplate);
 
 // Cross-POD Saved Query Templates Routes
 router.get('/pod-influx/templates', optionalAuth, podInfluxController.getTemplates);
-router.post('/pod-influx/templates', optionalAuth, podInfluxController.createTemplate);
-router.put('/pod-influx/templates/:id', optionalAuth, podInfluxController.updateTemplate);
-router.delete('/pod-influx/templates/:id', optionalAuth, podInfluxController.deleteTemplate);
+router.post('/pod-influx/templates', requireAuth, podInfluxController.createTemplate);
+router.put('/pod-influx/templates/:id', requireAuth, podInfluxController.updateTemplate);
+router.delete('/pod-influx/templates/:id', requireAuth, podInfluxController.deleteTemplate);
 
 module.exports = router;
 

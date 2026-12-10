@@ -1,6 +1,11 @@
 // Suppress dotenv banner logs in stdout/docker logs
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env'), quiet: true });
+const { assertAuthConfig } = require('./middleware/authMiddleware');
+
+// Refuse to start without the secrets that protect logins and stored credentials
+assertAuthConfig();
+
 const express = require('express');
 const http = require('http');
 const cors = require('cors');
