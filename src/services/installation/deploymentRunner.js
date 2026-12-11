@@ -1,7 +1,7 @@
 const { dbAsync } = require('../db');
 const { executeSSHCommand, executeSSHCommandStream } = require('./sshExecutor');
 const { readEnvFileContent } = require('./envService');
-const { resolveMinioAppPath } = require('./minioService');
+const { resolveMinioAppPath, listArtifactFiles } = require('./minioService');
 const {
   generateBatchDownloadScript,
   generateDebDeploymentSnippet,
@@ -390,6 +390,15 @@ async function deployBatchPodAppServerStream({ server_ids, env, app_configs, onL
 
   onLog(`\n=== MEMULAI REAL-TIME BATCH DEPLOYMENT POD V3 (Batch ID: ${batchId}, ${serverList.length} SERVER, ${app_configs.length} APPS) ===\n`);
 
+  // File list per app (same for every POD): enables per-file resume, cache and MD5 checks on the POD
+  const manifests = await Promise.all(app_configs.map(cfg => listArtifactFiles({ app_name: cfg.app_name, env: environment, version: cfg.version })));
+  app_configs.forEach((cfg, idx) => {
+    const m = manifests[idx];
+    onLog(m
+      ? `[ARTEFAK] ${cfg.app_name} ${cfg.version}: ${m.files.length} file, ${(m.totalBytes / 1024 / 1024).toFixed(1)} MB (resume & verifikasi aktif)`
+      : `[ARTEFAK] ${cfg.app_name} ${cfg.version}: daftar file tidak tersedia, memakai mc cp + retry (tanpa resume)`);
+  });
+
   let totalSuccess = 0;
   let totalFail = 0;
 
@@ -401,7 +410,7 @@ async function deployBatchPodAppServerStream({ server_ids, env, app_configs, onL
       onLog(`======================================================================\n`);
 
       // Phase 1: Parallel downloads of all app artifacts from MinIO
-      const downloadScript = generateBatchDownloadScript(server.name, app_configs, environment);
+      const downloadScript = generateBatchDownloadScript(server.name, app_configs, environment, manifests);
 
       // Phase 2: Sequential container/deb deployment per app
       let deployScriptPerApp = `echo "=== PHASE 2: Unzipping, Config & Deployment Execution ==="\n`;

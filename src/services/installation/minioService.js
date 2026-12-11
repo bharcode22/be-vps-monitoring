@@ -442,8 +442,63 @@ async function cleanupOldArtifactVersions({ app_name, env, keepCount = 3 }) {
   }
 }
 
+/**
+ * Bucket name the PODs download from (their `mc` alias path is minio-deploy/deploybox/...)
+ */
+const POD_DEPLOY_BUCKET = 'deploybox';
+
+/**
+ * List the artifact files of one app version so the POD can download them
+ * file-by-file with resume + verification.
+ *
+ * Returns { files: [{ key, rel, size, etag }], totalBytes } or null when the
+ * listing cannot be trusted (MinIO unreachable, other bucket, nothing found);
+ * callers then fall back to the plain `mc cp --recursive` download.
+ */
+async function listArtifactFiles({ app_name, env, version }) {
+  try {
+    const { s3Client, bucket } = await getMinioClientInstance();
+    if (bucket !== POD_DEPLOY_BUCKET) return null;
+
+    const isDebApp = app_name === 'big-screen' || app_name === 'small-screen';
+    const prefix = `${resolveMinioAppPath(app_name)}/${env}/${version}/`;
+
+    const objects = [];
+    let ContinuationToken;
+    do {
+      const res = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken }));
+      objects.push(...(res.Contents || []));
+      ContinuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (ContinuationToken);
+
+    let files = objects
+      .filter(o => o.Key && !o.Key.endsWith('/'))
+      .map(o => ({
+        key: o.Key,
+        rel: o.Key.slice(prefix.length),
+        size: Number(o.Size) || 0,
+        etag: String(o.ETag || '').replace(/"/g, '').toLowerCase()
+      }))
+      // never let an object key escape the version folder on the POD
+      .filter(f => f.rel && !f.rel.split('/').includes('..') && !f.rel.startsWith('/'));
+
+    // Screen apps only ever used the bundle zip (same as the previous mc cp)
+    if (isDebApp) {
+      const bundle = files.filter(f => f.rel === `artifact-bundle-${version}.zip`);
+      if (bundle.length > 0) files = bundle;
+    }
+
+    if (files.length === 0) return null;
+    return { files, totalBytes: files.reduce((sum, f) => sum + f.size, 0) };
+  } catch (err) {
+    console.warn(`[listArtifactFiles] ${app_name}/${env}/${version}: ${err.message}`);
+    return null;
+  }
+}
+
 module.exports = {
   DEFAULT_MINIO_CONFIG,
+  listArtifactFiles,
   sortVersionsByNewest,
   resolveMinioAppPath,
   getMinioClientInstance,

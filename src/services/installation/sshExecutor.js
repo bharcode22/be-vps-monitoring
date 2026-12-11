@@ -127,20 +127,36 @@ function executeSSHCommandStream(server, command, onData) {
       const conn = new Client();
       let isHandled = false;
 
-      const timeout = setTimeout(() => {
+      // Slow PODs can need far longer than 10 minutes to download, so only give up
+      // when the script has been silent for IDLE_TIMEOUT_MS (it prints progress
+      // regularly), with a hard cap as a safety net.
+      const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+      const MAX_DURATION_MS = 4 * 60 * 60 * 1000;
+      const abort = (msg) => {
         if (!isHandled) {
           isHandled = true;
+          clearTimeout(timeout);
+          clearTimeout(hardTimeout);
           conn.end();
-          if (onData) onData('\n❌ Koneksi SSH waktu habis (timeout 10 menit)\n');
-          resolve({ success: false, stdout: '', stderr: 'Timeout 10 menit' });
+          if (onData) onData(`\n❌ ${msg}\n`);
+          resolve({ success: false, stdout: '', stderr: msg });
         }
-      }, 600000);
+      };
+      let timeout = setTimeout(() => abort('Tidak ada output dari POD selama 15 menit (timeout)'), IDLE_TIMEOUT_MS);
+      const hardTimeout = setTimeout(() => abort('Deployment melebihi batas 4 jam (timeout)'), MAX_DURATION_MS);
+      const touch = () => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => abort('Tidak ada output dari POD selama 15 menit (timeout)'), IDLE_TIMEOUT_MS);
+      };
 
       const sshConfig = {
         host: server.host,
         port: server.port || 22,
         username: server.username || 'pod',
-        readyTimeout: 30000
+        readyTimeout: 30000,
+        // keep the session alive across quiet periods on unstable links
+        keepaliveInterval: 15000,
+        keepaliveCountMax: 8
       };
 
       if (server.auth_type === 'key' && server.private_key) {
@@ -153,6 +169,7 @@ function executeSSHCommandStream(server, command, onData) {
         conn.exec(command, (err, stream) => {
           if (err) {
             clearTimeout(timeout);
+            clearTimeout(hardTimeout);
             conn.end();
             if (onData) onData(`\n❌ Error exec SSH: ${err.message}\n`);
             return resolve({ success: false, stdout: '', stderr: err.message });
@@ -162,11 +179,13 @@ function executeSSHCommandStream(server, command, onData) {
           let stderr = '';
 
           stream.on('data', (data) => {
+            touch();
             const str = data.toString();
             stdout += str;
             if (onData) onData(str);
           });
           stream.stderr.on('data', (data) => {
+            touch();
             const str = data.toString();
             stderr += str;
             if (onData) onData(str);
@@ -174,6 +193,7 @@ function executeSSHCommandStream(server, command, onData) {
 
           stream.on('close', (code) => {
             clearTimeout(timeout);
+            clearTimeout(hardTimeout);
             conn.end();
             if (!isHandled) {
               isHandled = true;
@@ -190,6 +210,7 @@ function executeSSHCommandStream(server, command, onData) {
 
       conn.on('error', (err) => {
         clearTimeout(timeout);
+        clearTimeout(hardTimeout);
         if (!isHandled) {
           isHandled = true;
           if (onData) onData(`\n❌ SSH Connection Error: ${err.message}\n`);

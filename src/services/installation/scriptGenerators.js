@@ -27,57 +27,157 @@ function getDownloadFailVar(idx) {
 }
 
 /**
- * Generate download script snippet for batch parallel downloads
+ * Quote a value for safe use as a single bash word
  */
-function generateBatchDownloadScript(serverName, appConfigs, environment) {
-  let downloadScript = `echo "[JENKINS_STAGE:1:START:${serverName}]"\necho "=== [STAGE 1/5] Clean & MinIO Parallel Download ==="\n`;
+function shq(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Download tuning for slow / flaky POD connections */
+const DL_MAX_ATTEMPTS = 10;
+
+/**
+ * Bash helpers used by the batch download stage:
+ *  - dl_verify: file complete? (size, plus MD5 when the ETag is a plain MD5)
+ *  - dl_object: download one object with resume (curl -C - on a presigned URL
+ *    made on the POD by `mc share download`), retries with backoff, and a
+ *    fallback to `mc cp` when curl or mc share is unavailable.
+ */
+function generateDownloadHelpers() {
+  return `
+DL_MAX_ATTEMPTS=${DL_MAX_ATTEMPTS}
+if command -v curl >/dev/null 2>&1; then DL_HAS_CURL=1; else DL_HAS_CURL=0; echo "  [INFO] curl tidak tersedia: memakai $MC_CMD cp (tanpa resume)"; fi
+if command -v md5sum >/dev/null 2>&1; then DL_HAS_MD5=1; else DL_HAS_MD5=0; fi
+
+# Always prints an integer (0 when the file is missing) so $(( )) never sees an empty operand
+dl_size() {
+  local n=""
+  if [ -f "$1" ]; then n=$(stat -c %s "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d ' '); fi
+  case "$n" in ''|*[!0-9]*) echo 0 ;; *) echo "$n" ;; esac
+}
+
+# return 0 = complete & valid, 1 = missing/incomplete, 2 = complete but checksum mismatch
+dl_verify() {
+  [ -f "$1" ] || return 1
+  [ "$(dl_size "$1")" = "$2" ] || return 1
+  if [ "$DL_HAS_MD5" = 1 ] && echo "$3" | grep -Eq '^[0-9a-f]{32}$'; then
+    [ "$(md5sum "$1" | cut -d' ' -f1)" = "$3" ] || return 2
+  fi
+  return 0
+}
+
+# dl_object <object key> <destination> <size> <etag> <label>
+dl_object() {
+  local key="$1" dest="$2" size="$3" etag="$4" label="$5" attempt=1 rc=1 url="" cur=0 wait_s=0 v=0
+  mkdir -p "$(dirname "$dest")"
+  if dl_verify "$dest" "$size" "$etag"; then
+    echo "  [CACHE] $label sudah lengkap di POD, download dilewati"
+    return 0
+  fi
+  while [ "$attempt" -le "$DL_MAX_ATTEMPTS" ]; do
+    if [ -f "$dest" ]; then
+      cur=$(dl_size "$dest")
+      # A file that is already full size but failed verification cannot be resumed
+      if [ "$cur" -ge "$size" ]; then rm -f "$dest"; cur=0; fi
+    else
+      cur=0
+    fi
+    url=""
+    if [ "$DL_HAS_CURL" = 1 ]; then
+      url=$($MC_CMD share download --expire 12h --json "minio-deploy/deploybox/$key" 2>/dev/null | grep -o '"share":"[^"]*"' | head -n 1 | cut -d'"' -f4 | sed 's/\\\\u0026/\\&/g')
+    fi
+    if [ -n "$url" ]; then
+      echo "  [DL] $label: percobaan $attempt/$DL_MAX_ATTEMPTS (lanjut dari $(( cur / 1024 / 1024 )) MB)"
+      curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 60 -C - -o "$dest" "$url"
+      rc=$?
+    else
+      echo "  [DL] $label: percobaan $attempt/$DL_MAX_ATTEMPTS via $MC_CMD cp (tanpa resume)"
+      rm -f "$dest"
+      $MC_CMD cp --disable-multipart "minio-deploy/deploybox/$key" "$dest" >/dev/null 2>&1
+      rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+      dl_verify "$dest" "$size" "$etag"; v=$?
+      if [ "$v" -eq 0 ]; then echo "  ✔ $label selesai"; return 0; fi
+      if [ "$v" -eq 2 ]; then echo "  ⚠️ $label: MD5 tidak cocok, file diunduh ulang"; rm -f "$dest"; fi
+    else
+      echo "  ⚠️ $label: terputus (kode $rc), $(( $(dl_size "$dest") / 1024 / 1024 )) MB tersimpan"
+    fi
+    wait_s=$(( attempt * 10 )); [ "$wait_s" -gt 60 ] && wait_s=60
+    attempt=$(( attempt + 1 ))
+    [ "$attempt" -le "$DL_MAX_ATTEMPTS" ] && { echo "  ... mencoba lagi dalam \${wait_s} detik"; sleep "$wait_s"; }
+  done
+  echo "  ❌ $label gagal setelah $DL_MAX_ATTEMPTS percobaan"
+  return 1
+}
+
+# dl_legacy <minio path> <label>: whole-folder copy when no file list is available
+dl_legacy() {
+  local src="$1" label="$2" attempt=1
+  while [ "$attempt" -le "$DL_MAX_ATTEMPTS" ]; do
+    echo "  [DL] $label: percobaan $attempt/$DL_MAX_ATTEMPTS via $MC_CMD cp"
+    if $MC_CMD cp $3 "$src" ./ >/dev/null 2>&1; then echo "  ✔ $label selesai"; return 0; fi
+    sleep $(( attempt * 10 > 60 ? 60 : attempt * 10 ))
+    attempt=$(( attempt + 1 ))
+  done
+  echo "  ❌ $label gagal setelah $DL_MAX_ATTEMPTS percobaan"
+  return 1
+}
+`;
+}
+
+/**
+ * Generate the batch download stage.
+ * Downloads run one after another (all apps in parallel split a weak link and
+ * tend to fail together), resume where they stopped, and reuse files that are
+ * already complete on the POD.
+ *
+ * @param {Array<{files: Array<{key,rel,size,etag}>, totalBytes: number}|null>} manifests
+ *        per-app file list from MinIO (index matches appConfigs); null = legacy mc cp
+ */
+function generateBatchDownloadScript(serverName, appConfigs, environment, manifests = []) {
+  let downloadScript = `echo "[JENKINS_STAGE:1:START:${serverName}]"\necho "=== [STAGE 1/5] MinIO Download (berurutan, resume & retry) ==="\n`;
   downloadScript += generateMinioClientResolutionSnippet();
+  downloadScript += generateDownloadHelpers();
 
-  downloadScript += `echo "  [INFO] Menghitung estimasi total ukuran artefak..."\n`;
-  downloadScript += `TOTAL_BYTES=0\n`;
-  downloadScript += `TARGET_DIRS=""\n`;
-  downloadScript += `DOWNLOAD_PIDS=""\n`;
+  // Remove old version folders, but keep every version this batch needs
+  // (they are the cache for resuming / re-running the deployment).
+  const keepByDir = new Map();
+  appConfigs.forEach(cfg => {
+    const isDebApp = cfg.app_name === 'big-screen' || cfg.app_name === 'small-screen';
+    const dir = isDebApp ? `/home/pod/workspace/Deployment/${cfg.app_name}-app` : `$HOME/${environment}`;
+    if (!keepByDir.has(dir)) keepByDir.set(dir, new Set());
+    keepByDir.get(dir).add(cfg.version);
+  });
+  keepByDir.forEach((versions, dir) => {
+    const keepList = [...versions].map(shq).join(' ');
+    downloadScript += `mkdir -p "${dir}"\ncd "${dir}" && for d in dev-* feature-*; do [ -e "$d" ] || continue; KEEP=0; for k in ${keepList}; do [ "$d" = "$k" ] && KEEP=1; done; [ "$KEEP" = 1 ] || rm -rf "$d"; done\n`;
+  });
 
+  downloadScript += `TOTAL_BYTES=0\nTARGET_DIRS=""\n`;
   appConfigs.forEach((cfg, idx) => {
     const minioAppPath = resolveMinioAppPath(cfg.app_name);
     const isDebApp = cfg.app_name === 'big-screen' || cfg.app_name === 'small-screen';
-    
-    // Add size calculation snippet
-    if (isDebApp) {
-      downloadScript += `APP_SIZE=$($MC_CMD ls --json minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version}/artifact-bundle-${cfg.version}.zip 2>/dev/null | grep -o '"size":[0-9]*' | cut -d: -f2 | head -n 1)\n`;
+    const appDeployDir = isDebApp ? `/home/pod/workspace/Deployment/${cfg.app_name}-app` : `$HOME/${environment}`;
+    const manifest = manifests[idx];
+    if (manifest) {
+      downloadScript += `TOTAL_BYTES=$(( TOTAL_BYTES + ${manifest.totalBytes} ))\n`;
+    } else if (isDebApp) {
+      downloadScript += `APP_SIZE=$($MC_CMD ls --json minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version}/artifact-bundle-${cfg.version}.zip 2>/dev/null | grep -o '"size":[0-9]*' | cut -d: -f2 | head -n 1)\nif [ -n "$APP_SIZE" ]; then TOTAL_BYTES=$(( TOTAL_BYTES + APP_SIZE )); fi\n`;
     } else {
-      downloadScript += `APP_SIZE=$($MC_CMD ls --recursive --json minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version} 2>/dev/null | grep -o '"size":[0-9]*' | cut -d: -f2 | awk '{s+=$1} END {print s}')\n`;
+      downloadScript += `APP_SIZE=$($MC_CMD ls --recursive --json minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version} 2>/dev/null | grep -o '"size":[0-9]*' | cut -d: -f2 | awk '{s+=$1} END {print s}')\nif [ -n "$APP_SIZE" ]; then TOTAL_BYTES=$(( TOTAL_BYTES + APP_SIZE )); fi\n`;
     }
-    downloadScript += `if [ -n "$APP_SIZE" ]; then TOTAL_BYTES=$(( TOTAL_BYTES + APP_SIZE )); fi\n`;
-
-    const appDeployDir = isDebApp
-      ? `/home/pod/workspace/Deployment/${cfg.app_name}-app`
-      : `$HOME/${environment}`;
-
-    downloadScript += `echo "  [$MC_CMD cp] Preparing directory ${appDeployDir}..."\n`;
-    downloadScript += `mkdir -p "${appDeployDir}"\ncd "${appDeployDir}"\n`;
-    downloadScript += `rm -rf dev-* feature-* 2>/dev/null || true\nrm -rf "${cfg.version}" 2>/dev/null || true\n`;
-    downloadScript += `echo "  [$MC_CMD cp] Downloading ${cfg.app_name} (${cfg.version}) in background..."\n`;
     downloadScript += `TARGET_DIRS="$TARGET_DIRS \\"${appDeployDir}/${cfg.version}\\""\n`;
-
-    if (isDebApp) {
-      downloadScript += `mkdir -p "${cfg.version}"\ncd "${appDeployDir}/${cfg.version}"\n`;
-      downloadScript += `$MC_CMD cp --disable-multipart minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version}/artifact-bundle-${cfg.version}.zip ./ &\n`;
-      downloadScript += `DL_PID_${idx}=$!\n`;
-    } else {
-      downloadScript += `$MC_CMD cp --recursive minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version} ./ &\n`;
-      downloadScript += `DL_PID_${idx}=$!\n`;
-    }
   });
 
   // Background monitor to print MB downloaded as a progress indicator in the logs
   downloadScript += `
 TOT_MB=$(( TOTAL_BYTES / 1024 / 1024 ))
 if [ "$TOT_MB" -eq 0 ]; then TOT_MB=1; fi
-echo "  [INFO] Menjalankan pemantau progress download (~ \${TOT_MB} MB)..."
+echo "  [INFO] Total artefak ~ \${TOT_MB} MB"
 (
   while true; do
-    # Calculate total size of ONLY the newly downloading app deployment directories
+    sleep 10
     CURRENT_SIZE=$(eval du -sb $TARGET_DIRS 2>/dev/null | awk '{s+=$1} END {print s}')
     if [ -n "$CURRENT_SIZE" ] && [ "$CURRENT_SIZE" -gt 0 ]; then
       CUR_MB=$(( CURRENT_SIZE / 1024 / 1024 ))
@@ -85,19 +185,31 @@ echo "  [INFO] Menjalankan pemantau progress download (~ \${TOT_MB} MB)..."
       if [ $PCT -gt 100 ]; then PCT=100; fi
       echo "  [PROGRESS] Total Terunduh: \${CUR_MB} MB / \${TOT_MB} MB (\${PCT}%)"
     fi
-    sleep 3
   done
 ) &
 MONITOR_PID=$!
+DL_FAILED_APPS=""
 `;
 
-  // Wait for each download separately: a bare `wait $PIDS` only reports the
-  // exit code of the last PID, which hid failed downloads before.
-  downloadScript += `echo "  [$MC_CMD cp] Menunggu seluruh download paralel selesai..."\nDL_FAILED_APPS=""\n`;
   appConfigs.forEach((cfg, idx) => {
     const failVar = getDownloadFailVar(idx);
-    downloadScript += `${failVar}=0\nif ! wait $DL_PID_${idx}; then ${failVar}=1; DL_FAILED_APPS="$DL_FAILED_APPS ${cfg.app_name}"; echo "  ❌ [$MC_CMD cp] Download ${cfg.app_name} (${cfg.version}) GAGAL"; fi\n`;
+    const minioAppPath = resolveMinioAppPath(cfg.app_name);
+    const isDebApp = cfg.app_name === 'big-screen' || cfg.app_name === 'small-screen';
+    const appDeployDir = isDebApp ? `/home/pod/workspace/Deployment/${cfg.app_name}-app` : `$HOME/${environment}`;
+    const manifest = manifests[idx];
+    downloadScript += `\n${failVar}=0\necho "  >>> [${idx + 1}/${appConfigs.length}] ${cfg.app_name} (${cfg.version})"\nmkdir -p "${appDeployDir}/${cfg.version}"\n`;
+    if (manifest) {
+      manifest.files.forEach(f => {
+        downloadScript += `dl_object ${shq(f.key)} "${appDeployDir}/${cfg.version}/"${shq(f.rel)} ${f.size} ${shq(f.etag)} ${shq(`${cfg.app_name}/${f.rel}`)} || ${failVar}=1\n`;
+      });
+    } else if (isDebApp) {
+      downloadScript += `cd "${appDeployDir}/${cfg.version}" && dl_legacy "minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version}/artifact-bundle-${cfg.version}.zip" "${cfg.app_name}" --disable-multipart || ${failVar}=1\n`;
+    } else {
+      downloadScript += `cd "${appDeployDir}" && dl_legacy "minio-deploy/deploybox/${minioAppPath}/${environment}/${cfg.version}" "${cfg.app_name}" --recursive || ${failVar}=1\n`;
+    }
+    downloadScript += `if [ "$${failVar}" = 1 ]; then DL_FAILED_APPS="$DL_FAILED_APPS ${cfg.app_name}"; echo "  ❌ Download ${cfg.app_name} (${cfg.version}) GAGAL"; fi\n`;
   });
+
   downloadScript += `kill $MONITOR_PID 2>/dev/null || true
 if [ -z "$DL_FAILED_APPS" ]; then
   echo "✔ [STAGE 1/5 SELESAI] All MinIO artifacts downloaded successfully!"
@@ -317,6 +429,7 @@ echo "Log lengkap tersimpan di server: $INSTALL_LOG"
 
 module.exports = {
   getDownloadFailVar,
+  shq,
   generateMinioClientResolutionSnippet,
   generateBatchDownloadScript,
   generateDebDeploymentSnippet,
